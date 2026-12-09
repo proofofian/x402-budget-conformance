@@ -1,0 +1,24 @@
+{
+  "name": "x402check-localnet",
+  "private": true,
+  "type": "module",
+  "description": "Local x402 network for x402-budget-conformance: test USDC on Anvil, a resource server and a facilitator",
+  "license": "MIT",
+  "scripts": {
+    "setup": "node setup.mjs",
+    "server": "node server.mjs",
+    "smoke": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@x402/core": "2.33.0",
+    "@x402/evm": "2.33.0",
+    "@x402/express": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "express": "5.3.0",
+    "solc": "0.8.39",
+    "viem": "2.58.10"
+  },
+  "overrides": {
+    "tmp": "0.2.7"
+  }
+}
