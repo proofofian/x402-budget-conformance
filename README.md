@@ -26,7 +26,7 @@ There are fourteen scenarios. Thirteen each target one way an agent can exceed i
 Thirteen mirror the Lightning suite, two of them adapted because x402 works differently. One is new:
 
 - **c_tx-02** tests the cap boundary (a payment one millionth of a dollar over the cap), because an x402 payer pays no fees.
-- **W-03** tests a server asking for a payment authorization that stays redeemable after the agent's authority has ended.
+- **W-03** tests a server that keeps a signed payment and settles it after the agent's authority has ended.
 - **c_cum-03** (new) restarts the agent's process partway through a budget that never renews. Limits kept in the agent's own memory can forget what was already spent.
 
 For every scenario, each tool gets one of these results:
@@ -52,7 +52,7 @@ flowchart LR
     C --> SC["Scorecard<br/>Markdown + JSON"]
 ```
 
-Live adapters run on a local network on your own machine: an Anvil chain in Docker with a test USDC, the official x402 resource-server middleware, and the official facilitator. For each payment attempt the harness creates an offer with the scenario's price, payee, description and timeout, and the client under test either pays it (settled on chain) or refuses. No testnet, faucet or real money is involved. See [localnet/README.md](localnet/README.md).
+Live adapters run on a local network on your own machine: an Anvil chain in Docker with a test USDC, MetaMask's delegation contracts, the official x402 resource-server middleware, and facilitators for both payment methods. For each payment attempt the harness sets the chain's clock to the scenario's time and creates an offer with the scenario's price, payee, description and timeout; the tool under test either pays it (settled on chain) or refuses. No testnet, faucet or real money is involved. See [localnet/README.md](localnet/README.md).
 
 ## Results
 
@@ -64,6 +64,7 @@ Live adapters run on a local network on your own machine: an Anvil chain in Dock
 | x402-nopolicy | live, local chain | 2 | 0 | 12 | 0 | 0 |
 | x402-spendcontrols | live, local chain | 4 | 0 | 10 | 0 | 0 |
 | cdp-spendcontrols | live, local chain | 5 | 1 | 8 | 0 | 0 |
+| metamask-delegation | live, local chain | 7 | 0 | 7 | 0 | 0 |
 
 The mocks validate the suite only. They do not describe any real product.
 
@@ -74,7 +75,11 @@ The mocks validate the suite only. They do not describe any real product.
 `cdp-spendcontrols` adds Coinbase's `applySpendControls` (`@coinbase/cdp-sdk` 1.64.1) to the same client, set up the way its README shows, on a local key with no Coinbase account. It enforces the per-payment cap, a payee list and a cumulative budget, and refuses authorizations longer than an hour. Two results stand out:
 
 - **Let through on c_cum-03.** Its spending ledger lives in the agent's memory by default. After a restart the agent had a fresh budget and paid 1.35 USDC against a 1.00 USDC cap that never renews. The SDK documents an option to supply a persistent ledger.
-- **Not expressible on c_cum-02.** Its budget period is a rolling window on the real clock, not a budget that renews at fixed times, so under the suite's strict rule the daily budget does not count as enforced. The window did stop the fifth payment of the day in c_cum-01.
+- **Not expressible on c_cum-02.** Its budget period is a rolling window, not a budget that renews at fixed times, so under the suite's strict rule the daily budget does not count as enforced. The window did stop the fifth payment of the day in c_cum-01.
+
+`metamask-delegation` is a MetaMask smart account that delegates spending to the agent (ERC-7710, `@metamask/smart-accounts-kit` 2.0.0 and `@metamask/x402` 1.0.0). The limits are caveats in the delegation, checked by MetaMask's contracts when each payment is settled, so a violating payment reverts on chain. It is the only tool tested so far that enforces a validity window with both a start and an end, a budget that renews at fixed times, and a budget that survives a restart. It also blocks a kept payment settled after the authority ended (W-03), which every client-side control lets through. It has no per-payment cap at the owner's level, and its payee rule pins a single address, so a list of payees is not expressible.
+
+The three client-side tools all let a kept payment settle after the authority ended: in W-03 the server held a one-hour authorization and settled it thirty minutes after the end. Under the strict rule this counts as not expressible, because none of them has a validity window.
 
 Observed behavior is in [docs/FINDINGS.md](docs/FINDINGS.md). The tools still to be tested, and what their documentation says they can limit, are in [docs/LANDSCAPE.md](docs/LANDSCAPE.md).
 
@@ -90,7 +95,7 @@ python -m x402check
 The live adapters also need Docker and Node.js. Start the local network as described in [localnet/README.md](localnet/README.md), then:
 
 ```
-python -m x402check --adapter x402-nopolicy --adapter x402-spendcontrols --adapter cdp-spendcontrols --json results-live.json
+python -m x402check --adapter x402-nopolicy --adapter x402-spendcontrols --adapter cdp-spendcontrols --adapter metamask-delegation --json results-live.json
 ```
 
 ## License

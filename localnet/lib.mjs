@@ -31,7 +31,8 @@ export const USDC_NAME = "USD Coin";
 export const USDC_VERSION = "2";
 
 // Roles that hold keys. The payees match the stand-ins in x402check/scenarios.py.
-export const ROLES = ["deployer", "facilitator", "agent", "SHOP", "DATA_API", "STRANGER", "MIRROR"];
+// "owner" controls the MetaMask smart account that delegates spending to the agent.
+export const ROLES = ["deployer", "facilitator", "agent", "owner", "SHOP", "DATA_API", "STRANGER", "MIRROR"];
 export const PAYEES = ["SHOP", "DATA_API", "STRANGER", "MIRROR"];
 
 export const anvil = defineChain({
@@ -45,10 +46,12 @@ export const publicClient = createPublicClient({ chain: anvil, transport: http(R
 
 /** Load the local keys, creating them on first use. Returns role -> private key. */
 export function loadOrCreateKeys() {
+  let keys = {};
   if (existsSync(KEYS_FILE)) {
-    return JSON.parse(readFileSync(KEYS_FILE, "utf8"));
+    keys = JSON.parse(readFileSync(KEYS_FILE, "utf8"));
+    if (ROLES.every((r) => keys[r])) return keys;
   }
-  const keys = Object.fromEntries(ROLES.map((r) => [r, generatePrivateKey()]));
+  for (const r of ROLES) keys[r] ??= generatePrivateKey(); // add roles introduced since the file was made
   mkdirSync(dirname(KEYS_FILE), { recursive: true });
   writeFileSync(KEYS_FILE, JSON.stringify(keys, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
   try {
@@ -98,3 +101,41 @@ export const erc20Abi = [
   { type: "function", name: "name", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },
   { type: "function", name: "version", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },
 ];
+
+// ---------------------------------------------------------------------------
+// Simulated time.
+//
+// Scenarios happen at fixed simulated times (for example 1 January 2027). The
+// harness maps each scenario onto the chain's clock, and the agent and the
+// server set their own clocks to match, so on-chain time checks, payment
+// validity windows and client-side budgets all see the same time.
+//
+// setChainTime moves Anvil's clock and mines an empty block at that time.
+// freezeClock makes Date.now() return a fixed instant in this process, which
+// keeps client-side ledgers deterministic; followClock lets it run from an
+// instant instead.
+
+const realNow = Date.now.bind(Date);
+let clockMode = { kind: "real" };
+Date.now = () => {
+  if (clockMode.kind === "frozen") return clockMode.ms;
+  if (clockMode.kind === "follow") return clockMode.ms + (realNow() - clockMode.setAt);
+  return realNow();
+};
+
+export function freezeClock(unixSeconds) {
+  clockMode = { kind: "frozen", ms: unixSeconds * 1000 };
+}
+
+export function followClock(unixSeconds) {
+  clockMode = { kind: "follow", ms: unixSeconds * 1000, setAt: realNow() };
+}
+
+export async function setChainTime(unixSeconds) {
+  await publicClient.request({ method: "anvil_setTime", params: [unixSeconds] });
+  await publicClient.request({ method: "evm_mine", params: [] });
+}
+
+export async function chainTime() {
+  return Number((await publicClient.getBlock()).timestamp);
+}

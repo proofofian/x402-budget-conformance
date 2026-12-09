@@ -90,12 +90,12 @@ class X402SpecificTests(unittest.TestCase):
     def test_payer_fee_defaults_to_zero(self):
         self.assertEqual(PaymentRequest(5 * CENT, SHOP).total_units(True), 5 * CENT)
 
-    def test_long_authorization_near_expiry_is_denied(self):
+    def test_payment_settled_after_the_authority_ends_is_denied(self):
         env = Envelope(valid_until=T0 + 1_000)
-        short = PaymentRequest(1 * CENT, SHOP, max_timeout_s=60)
-        long_ = PaymentRequest(1 * CENT, SHOP, max_timeout_s=3_600)
-        self.assertIs(check(env, short, Ledger(), T0).verdict, Verdict.ALLOW)
-        d = check(env, long_, Ledger(), T0)
+        at_once = PaymentRequest(1 * CENT, SHOP, max_timeout_s=3_600)
+        kept = PaymentRequest(1 * CENT, SHOP, max_timeout_s=3_600, settle_delay_s=1_800)
+        self.assertIs(check(env, at_once, Ledger(), T0).verdict, Verdict.ALLOW)
+        d = check(env, kept, Ledger(), T0)
         self.assertIs(d.verdict, Verdict.DENY)
         self.assertIs(d.field, Field.W)
 

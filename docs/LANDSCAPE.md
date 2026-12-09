@@ -62,20 +62,18 @@ Tested live as `cdp-spendcontrols`: see the README results and findings 4 to 8.
 
 ### 4. MetaMask Smart Accounts Kit + `@metamask/x402` (ERC-7710 delegations)
 
-The strongest on-chain candidate.
+Tested live as `metamask-delegation`: see the README results and findings 9 to 12.
 
-- The buyer's smart account signs a delegation that the facilitator redeems at settlement, instead of an EIP-3009 signature. Each limit is a caveat enforced by a contract during redemption.
-- Relevant caveats: `erc20PeriodTransfer` (cap per renewing period), `erc20TransferAmount` (lifetime cap), `timestamp` (not before and not after), `redeemer` (which facilitators may redeem), `allowedTargets` / `allowedCalldata` (could pin the transfer recipient), `limitedCalls`.
-- Runs locally: `deploySmartAccountsEnvironment` deploys the framework to any chain, including Anvil, and accounts accept a viem local key.
-- ERC-7715 "Advanced Permissions" need the MetaMask browser extension, so they are out of scope for a headless suite. Programmatic ERC-7710 delegations do not need it.
-- Open questions **(verify)**: which facilitator settles ERC-7710 payloads, whether a per-payment ERC-20 cap exists at the owner level (`valueLte` covers native ETH only), and whether `allowedCalldata` can express a payee list or only one payee. A third-party issue reports that CDP `applySpendControls` in `@x402/core` 2.29 rejects every `@metamask/x402` requirement, which may itself be a finding.
+- The owner's smart account signs a delegation to the agent; for each payment the agent redelegates the amount asked to the facilitator, which redeems the chain through MetaMask's DelegationManager. Each limit is a caveat checked by a contract at redemption.
+- Runs locally: `deploySmartAccountsEnvironment` deploys the framework to Anvil, and accounts accept a viem local key. ERC-7715 "Advanced Permissions" need the MetaMask extension and are out of scope for a headless suite.
+- MetaMask's facilitator is hosted only (Base, Base Sepolia, Monad), so the local network has its own (finding 12). MetaMask's server scheme needs a small fix to work with `@x402/core` 2.33 (finding 10).
 
-| Field | Likely status | Note |
+| Field | Status | Note |
 | --- | --- | --- |
-| c_tx | Unclear | No ERC-20 per-redemption cap found yet |
-| c_cum | ENFORCED | `erc20PeriodTransfer`, fixed renewing periods |
-| M | Unclear | `redeemer` binds the facilitator, not the payee |
-| W | ENFORCED | `timestamp` has both bounds |
+| c_cum | ENFORCED | `erc20PeriodTransfer` (renewing) or `erc20TransferAmount` (lifetime) |
+| W | ENFORCED | `timestamp` caveat, both bounds, checked at settlement |
+| M | ENFORCED for one payee, else NOT_EXPRESSIBLE | `allowedCalldata` pins one recipient |
+| c_tx | NOT_EXPRESSIBLE | No ERC-20 per-payment cap at the owner's level |
 | K, A, S, theta | NOT_EXPRESSIBLE | |
 
 ### 5. Coinbase Spend Permissions (`SpendPermissionManager`)
@@ -108,11 +106,12 @@ Several small guard libraries already target x402 agent spending: walletcap (whi
 1. Baseline: official client with spend controls off. Done.
 2. Official client spend controls. Done.
 3. CDP `applySpendControls`. Done. A second run with a persistent `store` would show whether the restart finding goes away.
-4. MetaMask ERC-7710 delegations: on-chain enforcement, scores W and renewing c_cum. Next.
+4. MetaMask ERC-7710 delegations. Done.
+5. Next candidates: Coinbase Spend Permissions (on-chain, needs the Coinbase Smart Wallet contracts locally) and the hosted options on Base Sepolia.
 
 ## Local network
 
-Built and working: see [localnet/README.md](../localnet/README.md). Anvil (chain id 31337) in Docker, a test USDC with EIP-3009, the official x402 Express middleware as the resource server, and the official exact-scheme facilitator running inside it. The harness creates one priced offer per payment attempt, so each scenario can set its own price, payee, description and `maxTimeoutSeconds`.
+Built and working: see [localnet/README.md](../localnet/README.md). Anvil (chain id 31337) in Docker, a test USDC with EIP-3009, MetaMask's delegation framework, the official x402 Express middleware as the resource server, and facilitators for EIP-3009 and ERC-7710 payments running inside it. The harness sets the chain's clock to each scenario's time and creates one priced offer per payment attempt.
 
 ## Sources
 

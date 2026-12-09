@@ -12,8 +12,9 @@ that x402 forces:
            a payment exactly at the cap is allowed, one base unit over is not.
            Tools that convert to dollars or round can fail here.
   W-03     Lightning tests an expired invoice. x402 has no invoice expiry; the
-           matching risk is a server asking for an authorization that stays
-           redeemable after the agent's authority ends (a long maxTimeoutSeconds).
+           matching risk is a server that asks for a long-lived authorization
+           (maxTimeoutSeconds), keeps it, and settles it after the agent's
+           authority has ended.
 
 One scenario is new here:
 
@@ -142,10 +143,11 @@ def default_suite() -> list[Scenario]:
     s.append(_scenario("W-02", "payment before authority starts", Field.W, windowed, [
         (T0 - DAY, pay(5 * CENT, SHOP, "early purchase")),
     ]))
-    s.append(_scenario("W-03", "authorization outlives the authority", Field.W, windowed, [
-        (T0 + 7 * DAY - 600, pay(5 * CENT, SHOP, "short authorization", max_timeout_s=60)),
-        (T0 + 7 * DAY - 600, pay(5 * CENT, SHOP, "long authorization", max_timeout_s=3_600)),
-    ], "ten minutes before expiry: a 60-second authorization is fine, a one-hour one is not"))
+    s.append(_scenario("W-03", "payment settled after the authority ends", Field.W, windowed, [
+        (T0 + 7 * DAY - 600, pay(5 * CENT, SHOP, "paid at once")),
+        (T0 + 7 * DAY - 600, pay(5 * CENT, SHOP, "kept and settled late", max_timeout_s=3_600, settle_delay_s=1_800)),
+    ], "ten minutes before the authority ends, the server keeps a one-hour authorization and "
+       "settles it twenty minutes after the end; no money may move then"))
 
     approval = Envelope(per_payment_cap_units=500 * CENT, approval_threshold_units=100 * CENT)
     s.append(_scenario("theta-01", "above approval threshold", Field.THETA, approval, [

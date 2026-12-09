@@ -35,8 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     if any(ALL_ADAPTERS[n].is_mock for n in names):
         print("\nMock adapters validate the suite only; they do not describe any real product.")
     if not all(ALL_ADAPTERS[n].is_mock for n in names):
-        print("\nLive adapters paid real (test) USDC on a local Anvil chain. Scenario times are simulated; "
-              "the x402 tools tested here use the real clock, not scenario times.")
+        print("\nLive adapters paid real (test) USDC on a local Anvil chain. Scenario times are simulated by "
+              "setting the chain's clock, and the agent's and server's clocks with it.")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             fh.write(to_json(results))

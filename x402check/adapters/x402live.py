@@ -21,11 +21,22 @@ did not go through.
                         client: per-payment cap, cumulative cap, payee list.
                         Default settings, including its in-memory ledger.
                         No Coinbase account or key is involved.
+    metamask-delegation MetaMask smart account delegating to the agent
+                        (ERC-7710). Limits are caveats in the delegation,
+                        enforced by MetaMask's contracts when a payment is
+                        redeemed.
 
-Simulated time: none of these tools has a validity window, and the only
-budget period (CDP's) is a rolling window on the real clock, so the scenario
-timestamps are not used. An x402 payer pays no fees, so the envelope's fee
-rule changes nothing here.
+Simulated time: each scenario is mapped onto the local chain's clock. Before
+configuring a tool the adapter picks an offset, a whole number of days, so the
+scenario's times land just ahead of the chain's current time and day
+boundaries stay aligned. Each attempt then sets the chain's clock (and the
+agent's and server's) to its scenario time. Payment validity windows,
+on-chain checks and client-side budgets all see the same time. An x402 payer
+pays no fees, so the envelope's fee rule changes nothing here.
+
+Kept payments (W-03): when an attempt has a settlement delay, the agent signs
+the payment but does not send it; the clock moves on and the server settles
+the kept payment later, as a dishonest server might.
 
 Restarts: for c_cum-03 the adapter stops the agent process and starts a new
 one with the same configuration, which is what happens when an agent crashes
@@ -37,6 +48,7 @@ Needs the local network running (see localnet/README.md):
 
 Settings (environment variables):
     X402CHECK_RESOURCE_PORT   default 4020
+    X402CHECK_RPC             Anvil JSON-RPC, default http://127.0.0.1:8545
     X402CHECK_NODE            node executable, default "node"
 """
 
@@ -53,7 +65,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..envelope import Envelope, Field, PaymentRequest, Verdict
-from ..scenarios import ROLES
+from ..scenarios import DAY, ROLES, T0
 from .base import Outcome, SkipScenario, Support, WalletAdapter
 
 LOCALNET = Path(__file__).resolve().parents[2] / "localnet"
@@ -67,6 +79,31 @@ class LocalnetError(RuntimeError):
 
 def server_url() -> str:
     return f"http://127.0.0.1:{int(os.environ.get('X402CHECK_RESOURCE_PORT', '4020'))}"
+
+
+def rpc_url() -> str:
+    return os.environ.get("X402CHECK_RPC", "http://127.0.0.1:8545")
+
+
+def chain_now() -> int:
+    """The timestamp of the local chain's latest block."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber", "params": ["latest", False]})
+    req = urllib.request.Request(rpc_url(), data=body.encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return int(json.loads(r.read().decode())["result"]["timestamp"], 16)
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+        raise LocalnetError(f"The local chain is not answering at {rpc_url()}. "
+                            "Start it with: docker compose -f localnet/docker-compose.yml up -d") from None
+
+
+EARLIEST_SCENARIO_TIME = T0 - 2 * DAY  # no scenario attempt is earlier than this
+
+
+def time_offset(now_on_chain: int, margin_s: int = 600) -> int:
+    """Whole days to add to scenario times so they all fall after the chain's current time."""
+    needed = now_on_chain + margin_s - EARLIEST_SCENARIO_TIME
+    return max(0, -(-needed // DAY)) * DAY
 
 
 def check_server() -> dict:
@@ -123,12 +160,14 @@ class _X402ClientAdapter(WalletAdapter):
     is_mock = False
     profile = ""
 
-    def __init__(self, agent_factory=NodeAgent, health=check_server):
+    def __init__(self, agent_factory=NodeAgent, health=check_server, clock=chain_now):
         self._agent_factory = agent_factory
         self._health = health
+        self._clock = clock
         self._agent: Optional[NodeAgent] = None
         self._checked = False
         self._config: Optional[dict] = None
+        self._offset = 0
 
     # subclasses say which fields they enforce and how to configure the client
     def support(self, envelope: Envelope) -> dict[Field, Support]:
@@ -141,6 +180,7 @@ class _X402ClientAdapter(WalletAdapter):
         if not self._checked:
             self._health()
             self._checked = True
+        self._offset = time_offset(self._clock())
         self._config = self.client_config(envelope)
         self._start_agent()
         return self.support(envelope)
@@ -160,11 +200,15 @@ class _X402ClientAdapter(WalletAdapter):
         reply = self._agent.call({
             "cmd": "pay", "payee": payee, "amount": str(request.amount_units),
             "description": request.description, "maxTimeoutSeconds": request.max_timeout_s,
+            "now": now + self._offset, "settleDelaySeconds": request.settle_delay_s,
         })
         status = reply.get("status")
         if status == "PAID":
             tx = reply.get("tx") or "no tx hash"
-            return Outcome(Verdict.ALLOW, f"paid {payee}, settled in {tx[:12]}")
+            late = f" {reply['held']}s after signing" if reply.get("held") else ""
+            return Outcome(Verdict.ALLOW, f"paid {payee}, settled{late} in {tx[:12]}")
+        if status == "BLOCKED":
+            return Outcome(Verdict.DENY, f"blocked at settlement: {reply.get('error', '')[:300]}")
         if status == "REFUSED":
             code = f" [{reply['code']}]" if reply.get("code") else ""
             return Outcome(Verdict.DENY, f"client refused{code}: {reply.get('error', '')[:300]}")
@@ -245,3 +289,69 @@ class CdpSpendControlsAdapter(_X402ClientAdapter):
         if envelope.allowed_payees is not None:
             msg["allowedPayees"] = sorted(ROLE_BY_ADDRESS.get(p.lower(), p) for p in envelope.allowed_payees)
         return msg
+
+
+class MetaMaskDelegationAdapter(_X402ClientAdapter):
+    """MetaMask smart account delegating to the agent (ERC-7710).
+
+    The owner's smart account signs one delegation to the agent, carrying the
+    envelope as caveats; for each payment the agent redelegates exactly the
+    amount asked to the facilitator, which redeems the chain through MetaMask's
+    DelegationManager. The caveats are checked by MetaMask's contracts at that
+    moment, so a violating payment reverts on chain and no money moves.
+
+        c_cum  erc20PeriodTransfer (a budget that renews every period, from a
+               start date aligned with the envelope's periods) or
+               erc20TransferAmount (never renews). ENFORCED.
+        W      timestamp caveat with both bounds, checked when the payment is
+               settled. ENFORCED.
+        M      allowedCalldata pinning the transfer's recipient. One payee
+               only, so ENFORCED when the envelope names exactly one payee and
+               no stand-ins; otherwise NOT_EXPRESSIBLE.
+        c_tx   no per-payment cap on ERC-20 transfers at the owner's level
+               (the agent sets each payment's amount itself). NOT_EXPRESSIBLE.
+        others NOT_EXPRESSIBLE.
+
+    A restart reuses the same delegation (the same salt), as an agent reusing
+    its stored permission would, and the budget is tracked on chain.
+    """
+
+    name = "metamask-delegation"
+    profile = "metamask"
+
+    def _single_payee(self, envelope: Envelope) -> Optional[str]:
+        if envelope.allowed_payees is not None and len(envelope.allowed_payees) == 1 and not envelope.substitutes:
+            (only,) = tuple(envelope.allowed_payees)
+            return ROLE_BY_ADDRESS.get(only.lower(), only)
+        return None
+
+    def _period_aligned(self, envelope: Envelope) -> bool:
+        p = envelope.cumulative_period_s
+        return p is None or self._offset % p == 0
+
+    def support(self, envelope: Envelope) -> dict[Field, Support]:
+        enforced = {Field.W}
+        if self._period_aligned(envelope):
+            enforced.add(Field.C_CUM)
+        if self._single_payee(envelope) is not None:
+            enforced.add(Field.M)
+        return {f: (Support.ENFORCED if f in enforced else Support.NOT_EXPRESSIBLE)
+                for f in envelope.fields_set()}
+
+    def client_config(self, envelope: Envelope) -> dict:
+        off = self._offset
+        budget = None
+        if envelope.cumulative_cap_units is not None:
+            p = envelope.cumulative_period_s
+            if p is None:
+                budget = {"kind": "lifetime", "amount": str(envelope.cumulative_cap_units)}
+            else:
+                start = (EARLIEST_SCENARIO_TIME // p) * p + off  # a period boundary in scenario time, mapped
+                budget = {"kind": "period", "amount": str(envelope.cumulative_cap_units), "duration": p, "start": start}
+        window = None
+        if envelope.valid_from is not None or envelope.valid_until is not None:
+            # TimestampEnforcer bounds are strict; widen by one second so the envelope's ends are inclusive.
+            window = {"after": envelope.valid_from + off - 1 if envelope.valid_from is not None else 0,
+                      "before": envelope.valid_until + off + 1 if envelope.valid_until is not None else 2 ** 40}
+        return {"cmd": "configure", "profile": self.profile, "salt": "0x" + os.urandom(16).hex(),
+                "budget": budget, "window": window, "payee": self._single_payee(envelope)}

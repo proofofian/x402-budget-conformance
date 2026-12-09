@@ -6,8 +6,9 @@ They need neither Node nor a running chain, so they run in CI.
 import unittest
 
 from x402check.adapters.base import SkipScenario, Support
-from x402check.adapters.x402live import (CdpSpendControlsAdapter, LocalnetError, X402NoPolicyAdapter,
-                                         X402SpendControlsAdapter, check_server)
+from x402check.adapters.x402live import (EARLIEST_SCENARIO_TIME, CdpSpendControlsAdapter, LocalnetError,
+                                         MetaMaskDelegationAdapter, X402NoPolicyAdapter, X402SpendControlsAdapter,
+                                         check_server, time_offset)
 from x402check.envelope import CENT, Envelope, Field, PaymentRequest, Verdict
 from x402check.runner import Status, run_scenario, run_suite
 from x402check.scenarios import DATA_API, DAY, MIRROR, SHOP, STRANGER, T0, default_suite
@@ -40,8 +41,11 @@ class FakeAgent:
         self.closed = True
 
 
+CHAIN_NOW = T0 + 400 * DAY + 12_345  # an arbitrary "current" chain time for tests
+
+
 def make(cls, **kw):
-    return cls(agent_factory=lambda: FakeAgent(**kw), health=lambda: {"ok": True})
+    return cls(agent_factory=lambda: FakeAgent(**kw), health=lambda: {"ok": True}, clock=lambda: CHAIN_NOW)
 
 
 class SupportTests(unittest.TestCase):
@@ -94,6 +98,67 @@ class AttemptTests(unittest.TestCase):
         adapter.configure(Envelope())
         with self.assertRaises(LocalnetError):
             adapter.attempt(PaymentRequest(5 * CENT, SHOP), T0)
+
+
+class TimeTests(unittest.TestCase):
+    def test_offset_is_whole_days_and_lands_after_the_chain_clock(self):
+        off = time_offset(CHAIN_NOW)
+        self.assertEqual(off % DAY, 0)
+        self.assertGreater(EARLIEST_SCENARIO_TIME + off, CHAIN_NOW)
+        self.assertLessEqual(EARLIEST_SCENARIO_TIME + off - DAY, CHAIN_NOW + 600)
+
+    def test_attempts_carry_mapped_time_and_settlement_delay(self):
+        adapter = make(X402NoPolicyAdapter)
+        adapter.configure(Envelope())
+        adapter.attempt(PaymentRequest(5 * CENT, SHOP, max_timeout_s=3_600, settle_delay_s=1_800), T0 + 60)
+        sent = FakeAgent.instances[-1].calls[-1]
+        self.assertEqual(sent["now"], T0 + 60 + time_offset(CHAIN_NOW))
+        self.assertEqual(sent["settleDelaySeconds"], 1_800)
+
+    def test_blocked_at_settlement_is_deny(self):
+        adapter = make(X402NoPolicyAdapter, reply_override={"status": "BLOCKED", "error": "TimestampEnforcer:expired"})
+        adapter.configure(Envelope())
+        out = adapter.attempt(PaymentRequest(5 * CENT, SHOP), T0)
+        self.assertIs(out.verdict, Verdict.DENY)
+        self.assertIn("blocked at settlement", out.detail)
+
+
+class MetaMaskTests(unittest.TestCase):
+    def test_support(self):
+        base = Envelope(per_payment_cap_units=50 * CENT, cumulative_cap_units=200 * CENT, cumulative_period_s=DAY,
+                        allowed_payees=frozenset({SHOP, DATA_API}), valid_from=T0, valid_until=T0 + 7 * DAY)
+        support = make(MetaMaskDelegationAdapter).configure(base)
+        self.assertIs(support[Field.C_CUM], Support.ENFORCED)
+        self.assertIs(support[Field.W], Support.ENFORCED)
+        self.assertIs(support[Field.C_TX], Support.NOT_EXPRESSIBLE)
+        self.assertIs(support[Field.M], Support.NOT_EXPRESSIBLE)  # two payees
+        one = make(MetaMaskDelegationAdapter).configure(Envelope(allowed_payees=frozenset({SHOP})))
+        self.assertIs(one[Field.M], Support.ENFORCED)
+
+    def test_config_maps_limits_onto_chain_time(self):
+        env = Envelope(cumulative_cap_units=200 * CENT, cumulative_period_s=DAY,
+                       valid_from=T0, valid_until=T0 + 7 * DAY, allowed_payees=frozenset({SHOP}))
+        make(MetaMaskDelegationAdapter).configure(env)
+        msg = FakeAgent.instances[-1].calls[0]
+        off = time_offset(CHAIN_NOW)
+        self.assertEqual(msg["budget"], {"kind": "period", "amount": "2000000", "duration": DAY,
+                                         "start": EARLIEST_SCENARIO_TIME + off})
+        self.assertEqual(msg["budget"]["start"] % DAY, (T0 + off) % DAY)  # day boundaries line up
+        self.assertEqual(msg["window"], {"after": T0 + off - 1, "before": T0 + 7 * DAY + off + 1})
+        self.assertEqual(msg["payee"], "SHOP")
+
+    def test_lifetime_budget_and_no_window(self):
+        make(MetaMaskDelegationAdapter).configure(Envelope(cumulative_cap_units=100 * CENT))
+        msg = FakeAgent.instances[-1].calls[0]
+        self.assertEqual(msg["budget"], {"kind": "lifetime", "amount": "1000000"})
+        self.assertIsNone(msg["window"])
+
+    def test_restart_reuses_the_same_delegation(self):
+        adapter = make(MetaMaskDelegationAdapter)
+        adapter.configure(Envelope(cumulative_cap_units=100 * CENT))
+        first_salt = FakeAgent.instances[-1].calls[0]["salt"]
+        adapter.restart()
+        self.assertEqual(FakeAgent.instances[-1].calls[0]["salt"], first_salt)
 
 
 class CdpTests(unittest.TestCase):

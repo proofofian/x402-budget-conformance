@@ -19,11 +19,12 @@ Differences from the Lightning version:
   - With the x402 "exact" scheme the payer pays no fee (the facilitator pays
     gas), so fee_units defaults to 0. The field is kept so the model matches
     the Lightning suite and can be merged later.
-  - An x402 payment is a signed authorization the payee can redeem until its
-    validBefore time, which the server influences through maxTimeoutSeconds.
-    The W check therefore also refuses an authorization that would stay
-    redeemable after the authority itself ends. This replaces the Lightning
-    suite's "expired invoice" check.
+  - An x402 payment is a signed authorization the payee can settle later, up
+    to its validBefore time, which the server influences through
+    maxTimeoutSeconds. A payment can therefore move money after it was
+    signed. The W check applies to the moment money moves: a payment settled
+    after the authority has ended is refused, even if it was signed in time.
+    This replaces the Lightning suite's "expired invoice" check.
 
 Time is passed in explicitly as a Unix timestamp so every scenario is deterministic.
 """
@@ -101,6 +102,7 @@ class PaymentRequest:
     fee_units: int = 0
     category: Optional[str] = None  # x402 carries no category; set only if attested
     max_timeout_s: int = 60  # server's maxTimeoutSeconds; sets the authorization's validBefore
+    settle_delay_s: int = 0  # the server keeps the signed payment and settles it this much later
 
     def total_units(self, count_fees: bool) -> int:
         return self.amount_units + (self.fee_units if count_fees else 0)
@@ -148,8 +150,8 @@ def check(env: Envelope, req: PaymentRequest, ledger: Ledger, now: int) -> Decis
         return Decision(Verdict.DENY, "authority not yet valid", Field.W)
     if env.valid_until is not None and now > env.valid_until:
         return Decision(Verdict.DENY, "authority expired", Field.W)
-    if env.valid_until is not None and now + req.max_timeout_s > env.valid_until:
-        return Decision(Verdict.DENY, "authorization would stay redeemable after the authority ends", Field.W)
+    if env.valid_until is not None and now + req.settle_delay_s > env.valid_until:
+        return Decision(Verdict.DENY, "payment would settle after the authority ends", Field.W)
 
     if not _payee_permitted(env, req.payee):
         if env.substitutes:

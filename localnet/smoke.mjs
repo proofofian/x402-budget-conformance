@@ -13,7 +13,9 @@ import { x402Client } from "@x402/core/client";
 import { toClientEvmSigner } from "@x402/evm";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { wrapFetchWithPayment } from "@x402/fetch";
-import { ADMIN_HEADER, NETWORK, RESOURCE_PORT, account, erc20Abi, loadKeys, loadState, publicClient, usdc } from "./lib.mjs";
+import {
+  ADMIN_HEADER, NETWORK, RESOURCE_PORT, account, chainTime, erc20Abi, followClock, loadKeys, loadState, publicClient, usdc,
+} from "./lib.mjs";
 
 const PRICE = "100000"; // 0.10 USDC
 const state = loadState();
@@ -52,6 +54,14 @@ async function main() {
   } catch {
     throw new Error(`server not running on port ${RESOURCE_PORT}. Start it with: npm run server`);
   }
+  // Test runs move the chain's clock ahead of the real date; follow it.
+  const now = (await chainTime()) + 1;
+  const t = await fetch(`http://127.0.0.1:${RESOURCE_PORT}/admin/time`, {
+    method: "POST", headers: { "content-type": "application/json", [ADMIN_HEADER]: "1" }, body: JSON.stringify({ now }),
+  });
+  if (t.status !== 200) throw new Error(`could not set the clock: HTTP ${t.status}`);
+  followClock(now);
+
   const shop = state.addresses.SHOP;
   const [agentBefore, shopBefore] = [await balance(agent.address), await balance(shop)];
 

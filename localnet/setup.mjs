@@ -1,4 +1,5 @@
-// Prepare the local chain: keys, gas money, test USDC, Multicall3, and the agent's balance.
+// Prepare the local chain: keys, gas money, test USDC, Multicall3, the agent's
+// balance, and MetaMask's delegation framework with the owner's smart account.
 //
 //   docker compose -f localnet/docker-compose.yml up -d     (start Anvil first)
 //   npm run setup                                           (from the localnet folder)
@@ -10,12 +11,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import solc from "solc";
 import { toHex } from "viem";
+import { Implementation, toMetaMaskSmartAccount } from "@metamask/smart-accounts-kit";
+import { deploySmartAccountsEnvironment } from "@metamask/smart-accounts-kit/utils";
 import {
   CHAIN_ID, HERE, MULTICALL3_ADDRESS, NETWORK, PAYEES, ROLES, RPC_URL, USDC_NAME, USDC_VERSION,
-  account, erc20Abi, loadOrCreateKeys, publicClient, saveState, usdc, walletFor,
+  account, anvil, erc20Abi, loadOrCreateKeys, publicClient, saveState, usdc, walletFor,
 } from "./lib.mjs";
 
 const AGENT_FUNDING = 1_000n * 1_000_000n; // 1,000 test USDC
+const OWNER_FUNDING = 1_000n * 1_000_000n; // in the owner's MetaMask smart account
 const GAS_ETH = 100n * 10n ** 18n;
 
 function compile() {
@@ -79,10 +83,25 @@ async function main() {
   const mintHash = await deployer.writeContract({ address: usdcAddress, abi: erc20Abi, functionName: "mint", args: [addr.agent, AGENT_FUNDING] });
   await publicClient.waitForTransactionReceipt({ hash: mintHash });
 
+  // MetaMask delegation framework (DelegationManager, caveat enforcers, account
+  // factory), then the owner's smart account, which holds the budgeted funds.
+  console.log("Deploying MetaMask's delegation framework");
+  const environment = await deploySmartAccountsEnvironment(deployer, publicClient, anvil);
+  const smartAccount = await toMetaMaskSmartAccount({
+    client: publicClient, implementation: Implementation.Hybrid,
+    deployParams: [addr.owner, [], [], []], deploySalt: "0x", signer: { account: account(keys, "owner") }, environment,
+  });
+  const { factory, factoryData } = await smartAccount.getFactoryArgs();
+  await publicClient.waitForTransactionReceipt({ hash: await deployer.sendTransaction({ to: factory, data: factoryData }) });
+  if (!(await publicClient.getCode({ address: smartAccount.address }))) throw new Error("smart account deployment failed");
+  const fundHash = await deployer.writeContract({ address: usdcAddress, abi: erc20Abi, functionName: "mint", args: [smartAccount.address, OWNER_FUNDING] });
+  await publicClient.waitForTransactionReceipt({ hash: fundHash });
+
   const block = await publicClient.getBlockNumber();
   saveState({
     chainId, network: NETWORK, rpc: RPC_URL, usdc: usdcAddress, multicall3: MULTICALL3_ADDRESS,
     addresses: addr, deployedAtBlock: Number(block),
+    metamask: { environment, smartAccount: smartAccount.address },
   });
 
   console.log(`Chain ${NETWORK} at ${RPC_URL}, block ${block}`);
@@ -92,6 +111,9 @@ async function main() {
     const bal = await publicClient.readContract({ address: usdcAddress, abi: erc20Abi, functionName: "balanceOf", args: [addr[r]] });
     console.log(`${r.padEnd(14)} ${addr[r]}  ${usdc(bal)} USDC`);
   }
+  const saBal = await publicClient.readContract({ address: usdcAddress, abi: erc20Abi, functionName: "balanceOf", args: [smartAccount.address] });
+  console.log(`${"owner account".padEnd(14)} ${smartAccount.address}  ${usdc(saBal)} USDC (MetaMask smart account)`);
+  console.log(`DelegationMgr  ${environment.DelegationManager}`);
   console.log("Keys are in localnet/keys/local.json (git-ignored). Addresses are in localnet/state/deployment.json.");
 }
 
