@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .adapters import ALL_ADAPTERS, REGISTRY
+from .adapters import ALL_ADAPTERS, REGISTRY, LocalnetError
 from .runner import run_suite
 from .scenarios import default_suite
 from .scorecard import markdown, to_json
@@ -25,11 +25,18 @@ def main(argv: list[str] | None = None) -> int:
 
     names = args.adapter or list(REGISTRY)
     suite = default_suite()
-    results = {name: run_suite(ALL_ADAPTERS[name](), suite) for name in names}
+    try:
+        results = {name: run_suite(ALL_ADAPTERS[name](), suite) for name in names}
+    except LocalnetError as e:
+        print(f"x402check: {e}", file=sys.stderr)
+        return 2
 
     print(markdown(results))
     if any(ALL_ADAPTERS[n].is_mock for n in names):
         print("\nMock adapters validate the suite only; they do not describe any real product.")
+    if not all(ALL_ADAPTERS[n].is_mock for n in names):
+        print("\nLive adapters paid real (test) USDC on a local Anvil chain. Scenario times are simulated; "
+              "the x402 clients tested here have no time-based limits, so they do not use them.")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             fh.write(to_json(results))

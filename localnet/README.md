@@ -19,6 +19,7 @@ flowchart LR
 | Multicall3 | A one-function stand-in placed at the standard address, because the x402 facilitator uses it to explain failed payments |
 | Resource server | Express app using the official `@x402/express` middleware. The harness creates one priced "offer" per payment attempt. |
 | Facilitator | The official `@x402/evm` exact-scheme facilitator, running inside the server with its own key |
+| Agent | `agent.mjs`: one official x402 client that the live adapters configure and ask to pay, over JSON lines. The harness starts a fresh one per scenario. |
 
 Keys for the deployer, facilitator, agent and the four payees (SHOP, DATA_API, STRANGER, MIRROR) are generated on first setup and saved in `keys/local.json`, which git ignores. The scripts print addresses, never keys.
 
@@ -42,6 +43,10 @@ npm run smoke
 ```
 
 The smoke test makes two attempts at the same 0.10 USDC offer. The official x402 client with its default spend controls refuses, because it only pays tokens it recognizes. The same client with spend controls turned off pays. It then checks on chain that exactly 0.10 USDC moved.
+
+## Stopping the server
+
+Press Ctrl+C in the server's terminal. On Windows, stopping `npm run server` from a tool can leave the `node server.mjs` process running and holding port 4020; if the next start fails with "address already in use", end that `node` process.
 
 ## After a restart
 
