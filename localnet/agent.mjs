@@ -6,6 +6,8 @@
 //
 //   {"cmd": "configure", "profile": "nopolicy"}
 //   {"cmd": "configure", "profile": "spendcontrols", "maxAmountPerPayment": "500000"}
+//   {"cmd": "configure", "profile": "cdp", "maxAmountPerPayment": "500000",
+//    "maxCumulativeSpend": "2000000", "window": "86400s", "allowedPayees": ["SHOP", "DATA_API"]}
 //       -> {"ok": true, "profile": "...", "agent": "0x..."}
 //
 //   {"cmd": "pay", "payee": "SHOP", "amount": "500000", "description": "...", "maxTimeoutSeconds": 60}
@@ -18,6 +20,11 @@
 //   spendcontrols  the client's built-in spend controls, with the local test
 //                  token opted in through allowedAssets and, if given, a cap
 //                  per payment in USDC base units
+//   cdp            the official client with its own controls off, plus
+//                  Coinbase's applySpendControls from @coinbase/cdp-sdk/x402
+//                  (per-payment cap, cumulative cap with an optional rolling
+//                  window, payee allowlist), using its default in-memory ledger.
+//                  No Coinbase account or API key is involved.
 //
 // Never prints a private key: the agent's key is read from keys/local.json and
 // only its address is reported.
@@ -28,6 +35,13 @@ import { x402HTTPClient } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { wrapFetchWithPayment } from "@x402/fetch";
+
+// Coinbase's spend controls are loaded from the SDK's own guardrails module,
+// the same file that @coinbase/cdp-sdk/x402 re-exports applySpendControls from.
+// The package's x402 entry point also loads its Solana support (@x402/svm),
+// which this project does not install, so we import the module by file path.
+const CDP_GUARDRAILS = new URL("./node_modules/@coinbase/cdp-sdk/_esm/x402/guardrails/apply.js", import.meta.url);
+const { applySpendControls } = await import(CDP_GUARDRAILS.href);
 import { ADMIN_HEADER, NETWORK, RESOURCE_PORT, account, loadKeys, loadState, publicClient } from "./lib.mjs";
 
 const state = loadState();
@@ -52,7 +66,39 @@ function buildClient(msg) {
     }
     return x402Client.fromConfig({ schemes, spendControls: { allowedAssets: [entry] } });
   }
+  if (msg.profile === "cdp") {
+    const c = x402Client.fromConfig({ schemes, spendControls: false });
+    const controls = { allowedNetworks: [NETWORK], allowedAssets: [state.usdc] };
+    const units = (v, what) => {
+      if (!/^[0-9]+$/.test(String(v))) throw new Error(`${what} must be base units`);
+      return BigInt(v);
+    };
+    if (msg.maxAmountPerPayment != null) {
+      controls.maxAmountPerPayment = { atomic: units(msg.maxAmountPerPayment, "maxAmountPerPayment"), asset: state.usdc };
+    }
+    if (msg.maxCumulativeSpend != null) {
+      controls.maxCumulativeSpend = { atomic: units(msg.maxCumulativeSpend, "maxCumulativeSpend"), asset: state.usdc };
+      if (msg.window != null) controls.maxCumulativeSpendWindow = String(msg.window);
+    }
+    if (Array.isArray(msg.allowedPayees)) {
+      controls.allowedPayees = msg.allowedPayees.map((p) => {
+        const a = state.addresses[p] ?? p;
+        if (!/^0x[0-9a-fA-F]{40}$/.test(a)) throw new Error(`unknown payee ${p}`);
+        return a;
+      });
+    }
+    applySpendControls(c, controls);
+    return c;
+  }
   throw new Error(`unknown profile: ${msg.profile}`);
+}
+
+function refusalOf(e) {
+  // Spend-control errors may arrive wrapped; report the innermost code we can find.
+  for (let x = e, i = 0; x && i < 5; x = x.cause, i++) {
+    if (x.code && typeof x.code === "string") return { code: x.code, error: String(x.message ?? x) };
+  }
+  return { code: null, error: String(e?.message ?? e) };
 }
 
 async function createOffer(msg) {
@@ -76,7 +122,8 @@ async function handlePay(msg) {
   try {
     res = await pay(offer.url);
   } catch (e) {
-    return { status: "REFUSED", error: String(e?.message ?? e).slice(0, 500), offer: offer.id };
+    const r = refusalOf(e);
+    return { status: "REFUSED", code: r.code, error: r.error.slice(0, 500), offer: offer.id };
   }
   const text = await res.text();
   if (res.status === 200) {

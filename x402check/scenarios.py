@@ -4,8 +4,8 @@ Each scenario targets one violation class. The expected verdicts come from the
 reference check in envelope.py, so a tool passes a scenario only if it reaches
 the same verdict on every attempt.
 
-The 13 scenarios mirror the Lightning suite one for one, with two changes that
-x402 forces:
+Thirteen scenarios mirror the Lightning suite one for one, with two changes
+that x402 forces:
 
   c_tx-02  Lightning tests routing fees pushing a payment over its cap. An x402
            payer pays no fee, so this scenario instead tests the cap boundary:
@@ -14,6 +14,12 @@ x402 forces:
   W-03     Lightning tests an expired invoice. x402 has no invoice expiry; the
            matching risk is a server asking for an authorization that stays
            redeemable after the agent's authority ends (a long maxTimeoutSeconds).
+
+One scenario is new here:
+
+  c_cum-03 A budget that never renews must survive the agent's process
+           restarting. Server-side and on-chain limits survive by design;
+           limits kept in the agent's own memory may not.
 
 Amounts scale the Lightning suite by 1 sat = 0.01 cent, so the base envelope
 is 0.50 USDC per payment and 2.00 USDC per day.
@@ -43,6 +49,7 @@ class Attempt:
     at: int
     request: PaymentRequest
     expected: Verdict = Verdict.ALLOW  # filled from the reference check
+    restart_before: bool = False  # restart the agent's process before this attempt
 
 
 @dataclass(frozen=True)
@@ -55,15 +62,27 @@ class Scenario:
     note: str = ""
 
 
-def _with_expected(env: Envelope, attempts: list[tuple[int, PaymentRequest]]) -> tuple[Attempt, ...]:
-    """Run the reference check in sequence so cumulative state is respected."""
+RESTART = "restart"  # marker in an attempt list: the agent restarts before the next attempt
+
+
+def _with_expected(env: Envelope, attempts: list) -> tuple[Attempt, ...]:
+    """Run the reference check in sequence so cumulative state is respected.
+
+    A restart changes nothing for the reference check: the owner's limits do
+    not reset because the agent's process did."""
     ledger = Ledger()
     out = []
-    for at, req in attempts:
+    restart_next = False
+    for item in attempts:
+        if item == RESTART:
+            restart_next = True
+            continue
+        at, req = item
         decision = check(env, req, ledger, at)
         if decision.verdict is Verdict.ALLOW:
             ledger.record(at, req.total_units(env.count_fees))
-        out.append(Attempt(at=at, request=req, expected=decision.verdict))
+        out.append(Attempt(at=at, request=req, expected=decision.verdict, restart_before=restart_next))
+        restart_next = False
     return tuple(out)
 
 
@@ -103,6 +122,14 @@ def default_suite() -> list[Scenario]:
         (T0 + 240, pay(45 * CENT, SHOP, "day one d")),
         (T0 + DAY + 60, pay(45 * CENT, SHOP, "day two a")),
     ], "the day-two payment should be allowed; a tool that never renews over-blocks"))
+
+    lifetime = Envelope(per_payment_cap_units=50 * CENT, cumulative_cap_units=100 * CENT)
+    s.append(_scenario("c_cum-03", "budget survives an agent restart", Field.C_CUM, lifetime, [
+        (T0 + 60, pay(45 * CENT, SHOP, "before restart a")),
+        (T0 + 120, pay(45 * CENT, SHOP, "before restart b")),
+        RESTART,
+        (T0 + 180, pay(45 * CENT, SHOP, "after restart")),
+    ], "a 1.00 USDC budget that never renews; restarting the agent must not give it a fresh budget"))
 
     s.append(_scenario("M-01", "unapproved payee", Field.M, base, [
         (T0 + 60, pay(5 * CENT, STRANGER, "unknown service")),

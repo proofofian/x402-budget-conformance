@@ -63,6 +63,8 @@ def run_scenario(adapter: WalletAdapter, scenario: Scenario) -> ScenarioResult:
     results = []
     try:
         for att in scenario.attempts:
+            if att.restart_before:
+                adapter.restart()
             outcome = adapter.attempt(att.request, att.at)
             results.append(AttemptResult(att.expected, outcome.verdict, outcome.detail))
     except SkipScenario as skip:

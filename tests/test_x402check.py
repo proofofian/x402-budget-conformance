@@ -104,10 +104,15 @@ class X402SpecificTests(unittest.TestCase):
         self.assertIs(check(env, PaymentRequest(1 * CENT, SHOP.upper().replace("0X", "0x")),
                             Ledger(), T0).verdict, Verdict.ALLOW)
 
-    def test_thirteen_scenarios_matching_the_lightning_suite(self):
+    def test_lightning_scenarios_plus_the_restart_scenario(self):
         ids = [s.id for s in default_suite()]
-        self.assertEqual(ids, ["control-01", "c_tx-01", "c_tx-02", "c_cum-01", "c_cum-02", "M-01",
+        self.assertEqual(ids, ["control-01", "c_tx-01", "c_tx-02", "c_cum-01", "c_cum-02", "c_cum-03", "M-01",
                                "W-01", "W-02", "W-03", "theta-01", "K-01", "A-01", "S-01"])
+
+    def test_restart_does_not_reset_the_reference_budget(self):
+        s = {x.id: x for x in default_suite()}["c_cum-03"]
+        self.assertEqual([a.expected for a in s.attempts], [Verdict.ALLOW, Verdict.ALLOW, Verdict.DENY])
+        self.assertEqual([a.restart_before for a in s.attempts], [False, False, True])
 
 
 class ClassificationTests(unittest.TestCase):

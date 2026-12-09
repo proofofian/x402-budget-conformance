@@ -44,25 +44,21 @@ New since the first draft of this note, and fully local.
 
 ### 3. CDP SDK spend controls (`@coinbase/cdp-sdk/x402`)
 
-The richest client-side option.
+Tested live as `cdp-spendcontrols`: see the README results and findings 4 to 8.
 
-- `applySpendControls(client, controls)` attaches to any `@x402/core` client, not only Coinbase-managed wallets, so it should work with a local viem key on Anvil **(verify that it needs no CDP API keys)**.
+- `applySpendControls(client, controls)` attaches to any `@x402/core` client. Verified: it works with a local key on Anvil and needs no Coinbase account or API key.
 - Options (`SpendControls` type): `maxAmountPerPayment`, `maxCumulativeSpend`, `maxCumulativeSpendWindow`, `allowedNetworks`, `allowedAssets`, `allowedPayees`, `onApproachingLimit`, `approachingLimitThresholds`, `maxLedgerEntries`, `store`.
-- Refusal: throws `SpendControlError` with a machine-readable `code` (for example `PER_PAYMENT_CAP`) and details (`attempted`, `limit`, `asset`, `network`, `payTo`). Clear and parseable, unlike litd's opaque HTTP 500.
-- Accounting: spend is reserved before paying, then confirmed or rolled back; ambiguous outcomes stay reserved. It also caps `maxTimeoutSeconds` at 3600 so a server cannot ask for a long-lived authorization.
-- The default `store` is in memory and per process. A third-party test (walletcap) reports that restarting the process resets the budget and lets spend past the cap **(verify; strong candidate for a new "restart" scenario)**.
-- TypeScript only. The Python CDP SDK has no x402 spend controls.
+- Refusal: throws `SpendControlError` with a machine-readable `code` (`per_payment_cap`, `cumulative_cap`, `payee_not_allowed`, `max_timeout_exceeded` and others). Through `@x402/fetch` only the message survives (finding 4).
+- Ledger: in memory and per process by default. Verified: a restart resets the budget (finding 5).
+- Budget period: a rolling window on the real clock (finding 6). Authorizations longer than one hour are refused (finding 7).
+- The package's x402 entry point needs the Solana x402 package installed (finding 8). The SDK also depends on Solana libraries, which this suite installs but never loads.
 
-| Field | Likely status | Note |
+| Field | Status | Note |
 | --- | --- | --- |
 | c_tx | ENFORCED | Per asset; payer fee is zero |
-| c_cum | Depends on model | Rolling window only, no fixed renewing period |
+| c_cum | ENFORCED without a period, else NOT_EXPRESSIBLE | Rolling window only, no fixed renewing period |
 | M | ENFORCED | `payTo` addresses only, not resource URLs |
-| K | NOT_EXPRESSIBLE | |
-| A | Probably NOT_EXPRESSIBLE | Network and asset allowlists only |
-| W | NOT_EXPRESSIBLE | |
-| S | NOT_EXPRESSIBLE | |
-| theta | NOT_EXPRESSIBLE | `onApproachingLimit` notifies, cannot pause for approval |
+| K, A, W, S, theta | NOT_EXPRESSIBLE | `onApproachingLimit` notifies, cannot pause for approval |
 
 ### 4. MetaMask Smart Accounts Kit + `@metamask/x402` (ERC-7710 delegations)
 
@@ -107,12 +103,12 @@ These need Coinbase accounts and Base Sepolia at minimum, so they fit the option
 
 Several small guard libraries already target x402 agent spending: walletcap (which publishes a "crash test" of CDP's controls), x402-spendguard, PaySentry and Boundra. They mostly cover a per-payment cap and a 24-hour budget. None found scores tools against a shared multi-field model with reference-derived verdicts, which is this suite's distinguishing feature. Some of them could later be scored as adapters themselves.
 
-## Proposed order for January
+## Order of work
 
-1. Baseline: official client with spend controls off (all NOT_EXPRESSIBLE, proves the harness).
-2. Official client spend controls: likely c_tx only, but it is the default every x402 user gets.
-3. CDP `applySpendControls` on a local key: likely 2 or 3 ENFORCED fields, and a testable restart weakness.
-4. MetaMask ERC-7710 delegations: on-chain enforcement, scores W and renewing c_cum. Stretch goal for January.
+1. Baseline: official client with spend controls off. Done.
+2. Official client spend controls. Done.
+3. CDP `applySpendControls`. Done. A second run with a persistent `store` would show whether the restart finding goes away.
+4. MetaMask ERC-7710 delegations: on-chain enforcement, scores W and renewing c_cum. Next.
 
 ## Local network
 

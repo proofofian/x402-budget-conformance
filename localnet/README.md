@@ -54,4 +54,6 @@ Anvil keeps nothing between restarts. If you restart Docker or the container, ru
 
 ## Versions
 
-Pinned in `package.json`: `@x402/core`, `@x402/evm`, `@x402/express` and `@x402/fetch` 2.33.0, `viem` 2.58.10, `express` 5.3.0, `solc` 0.8.39. Anvil is Foundry 1.10.1.
+Pinned in `package.json`: `@x402/core`, `@x402/evm`, `@x402/express` and `@x402/fetch` 2.33.0, `@coinbase/cdp-sdk` 1.64.1, `viem` 2.58.10, `express` 5.3.0, `solc` 0.8.39. Anvil is Foundry 1.10.1.
+
+The Coinbase SDK is used only for its spend controls, on a local key; no Coinbase account or API key is involved. It depends on Solana libraries, which npm installs but this project never loads.

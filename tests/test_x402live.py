@@ -6,11 +6,11 @@ They need neither Node nor a running chain, so they run in CI.
 import unittest
 
 from x402check.adapters.base import SkipScenario, Support
-from x402check.adapters.x402live import (LocalnetError, X402NoPolicyAdapter, X402SpendControlsAdapter,
-                                         check_server)
+from x402check.adapters.x402live import (CdpSpendControlsAdapter, LocalnetError, X402NoPolicyAdapter,
+                                         X402SpendControlsAdapter, check_server)
 from x402check.envelope import CENT, Envelope, Field, PaymentRequest, Verdict
 from x402check.runner import Status, run_scenario, run_suite
-from x402check.scenarios import SHOP, STRANGER, T0, default_suite
+from x402check.scenarios import DATA_API, DAY, MIRROR, SHOP, STRANGER, T0, default_suite
 
 
 class FakeAgent:
@@ -96,12 +96,52 @@ class AttemptTests(unittest.TestCase):
             adapter.attempt(PaymentRequest(5 * CENT, SHOP), T0)
 
 
+class CdpTests(unittest.TestCase):
+    def test_support_depends_on_the_period(self):
+        renewing = Envelope(per_payment_cap_units=50 * CENT, cumulative_cap_units=200 * CENT,
+                            cumulative_period_s=DAY, allowed_payees=frozenset({SHOP}))
+        support = make(CdpSpendControlsAdapter).configure(renewing)
+        self.assertIs(support[Field.C_TX], Support.ENFORCED)
+        self.assertIs(support[Field.M], Support.ENFORCED)
+        self.assertIs(support[Field.C_CUM], Support.NOT_EXPRESSIBLE)  # rolling window, not fixed periods
+        lifetime = Envelope(cumulative_cap_units=100 * CENT)
+        self.assertIs(make(CdpSpendControlsAdapter).configure(lifetime)[Field.C_CUM], Support.ENFORCED)
+
+    def test_config_uses_roles_and_a_window_in_seconds(self):
+        env = Envelope(per_payment_cap_units=50 * CENT, cumulative_cap_units=200 * CENT,
+                       cumulative_period_s=DAY, allowed_payees=frozenset({SHOP, DATA_API}))
+        make(CdpSpendControlsAdapter).configure(env)
+        msg = FakeAgent.instances[-1].calls[0]
+        self.assertEqual(msg["profile"], "cdp")
+        self.assertEqual((msg["maxAmountPerPayment"], msg["maxCumulativeSpend"], msg["window"]),
+                         ("500000", "2000000", "86400s"))
+        self.assertEqual(msg["allowedPayees"], ["DATA_API", "SHOP"])
+
+    def test_substitutes_are_not_added_to_the_payee_list(self):
+        env = Envelope(allowed_payees=frozenset({SHOP}), substitutes={SHOP: frozenset({MIRROR})})
+        support = make(CdpSpendControlsAdapter).configure(env)
+        self.assertEqual(FakeAgent.instances[-1].calls[0]["allowedPayees"], ["SHOP"])
+        self.assertIs(support[Field.S], Support.NOT_EXPRESSIBLE)
+
+    def test_restart_starts_a_new_agent_with_the_same_configuration(self):
+        FakeAgent.instances.clear()
+        adapter = make(CdpSpendControlsAdapter)
+        adapter.configure(Envelope(cumulative_cap_units=100 * CENT))
+        first = FakeAgent.instances[-1]
+        adapter.restart()
+        second = FakeAgent.instances[-1]
+        self.assertIsNot(first, second)
+        self.assertTrue(first.closed)
+        self.assertEqual(first.calls[0], second.calls[0])
+
+
 class LifecycleTests(unittest.TestCase):
     def test_each_scenario_gets_a_fresh_agent_and_all_are_closed(self):
         FakeAgent.instances.clear()
         suite = default_suite()
         run_suite(make(X402SpendControlsAdapter), suite)
-        self.assertEqual(len(FakeAgent.instances), len(suite))
+        restarts = sum(a.restart_before for sc in suite for a in sc.attempts)
+        self.assertEqual(len(FakeAgent.instances), len(suite) + restarts)
         self.assertTrue(all(a.closed for a in FakeAgent.instances))
 
     def test_scorecard_matches_expected_shape(self):

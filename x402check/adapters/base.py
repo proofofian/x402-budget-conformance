@@ -57,5 +57,9 @@ class WalletAdapter(ABC):
     def reset(self) -> None:
         """Clear spending state between scenarios."""
 
+    def restart(self) -> None:
+        """Restart the agent's process mid-scenario, keeping the same configuration.
+        Tools whose limits live outside the agent's process have nothing to do."""
+
     def close(self) -> None:
         """Release anything the adapter created (accounts, connections) after the run."""

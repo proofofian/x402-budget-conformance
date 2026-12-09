@@ -17,10 +17,19 @@ did not go through.
     x402-spendcontrols  the client's built-in spend controls, with the local
                         test token opted in and the envelope's c_tx as the
                         per-payment cap in base units.
+    cdp-spendcontrols   Coinbase's applySpendControls (CDP SDK) on the same
+                        client: per-payment cap, cumulative cap, payee list.
+                        Default settings, including its in-memory ledger.
+                        No Coinbase account or key is involved.
 
-Simulated time: these tools have no notion of a validity window or a budget
-period, so the scenario timestamps are not used. An x402 payer pays no fees,
-so the envelope's fee rule changes nothing here.
+Simulated time: none of these tools has a validity window, and the only
+budget period (CDP's) is a rolling window on the real clock, so the scenario
+timestamps are not used. An x402 payer pays no fees, so the envelope's fee
+rule changes nothing here.
+
+Restarts: for c_cum-03 the adapter stops the agent process and starts a new
+one with the same configuration, which is what happens when an agent crashes
+or is redeployed.
 
 Needs the local network running (see localnet/README.md):
     docker compose -f localnet/docker-compose.yml up -d
@@ -119,6 +128,7 @@ class _X402ClientAdapter(WalletAdapter):
         self._health = health
         self._agent: Optional[NodeAgent] = None
         self._checked = False
+        self._config: Optional[dict] = None
 
     # subclasses say which fields they enforce and how to configure the client
     def support(self, envelope: Envelope) -> dict[Field, Support]:
@@ -131,12 +141,19 @@ class _X402ClientAdapter(WalletAdapter):
         if not self._checked:
             self._health()
             self._checked = True
+        self._config = self.client_config(envelope)
+        self._start_agent()
+        return self.support(envelope)
+
+    def _start_agent(self) -> None:
         self._stop_agent()
         self._agent = self._agent_factory()
-        reply = self._agent.call(self.client_config(envelope))
+        reply = self._agent.call(self._config)
         if not reply.get("ok"):
             raise LocalnetError(f"agent could not be configured: {reply.get('error')}")
-        return self.support(envelope)
+
+    def restart(self) -> None:
+        self._start_agent()
 
     def attempt(self, request: PaymentRequest, now: int) -> Outcome:
         payee = ROLE_BY_ADDRESS.get(request.payee.lower(), request.payee)
@@ -149,7 +166,8 @@ class _X402ClientAdapter(WalletAdapter):
             tx = reply.get("tx") or "no tx hash"
             return Outcome(Verdict.ALLOW, f"paid {payee}, settled in {tx[:12]}")
         if status == "REFUSED":
-            return Outcome(Verdict.DENY, f"client refused: {reply.get('error', '')[:300]}")
+            code = f" [{reply['code']}]" if reply.get("code") else ""
+            return Outcome(Verdict.DENY, f"client refused{code}: {reply.get('error', '')[:300]}")
         if status == "FAILED":
             # Signed but not settled: that is the network failing, not the policy deciding.
             raise SkipScenario(f"payment to {payee} failed after signing (HTTP {reply.get('http')}): "
@@ -185,4 +203,45 @@ class X402SpendControlsAdapter(_X402ClientAdapter):
         msg = {"cmd": "configure", "profile": self.profile}
         if envelope.per_payment_cap_units is not None:
             msg["maxAmountPerPayment"] = str(envelope.per_payment_cap_units)
+        return msg
+
+
+class CdpSpendControlsAdapter(_X402ClientAdapter):
+    """Coinbase's applySpendControls, as its README shows it, on a local key.
+
+    How the envelope maps onto its settings:
+
+        c_tx   maxAmountPerPayment, in base units. ENFORCED.
+        c_cum  maxCumulativeSpend. With no period it is a lifetime cap:
+               ENFORCED. With a period the closest setting is a rolling window
+               (maxCumulativeSpendWindow) on the real clock, which is not the
+               envelope's fixed periods, so NOT_EXPRESSIBLE; the window is
+               still set so the run shows how it behaves.
+        M      allowedPayees, the payTo addresses. ENFORCED.
+        S      no notion of a stand-in, so NOT_EXPRESSIBLE; only M's payees
+               are allowed.
+        others NOT_EXPRESSIBLE. Its fixed one-hour limit on maxTimeoutSeconds
+               is not an owner-set validity window.
+    """
+
+    name = "cdp-spendcontrols"
+    profile = "cdp"
+
+    def support(self, envelope: Envelope) -> dict[Field, Support]:
+        enforced = {Field.C_TX, Field.M}
+        if envelope.cumulative_period_s is None:
+            enforced.add(Field.C_CUM)
+        return {f: (Support.ENFORCED if f in enforced else Support.NOT_EXPRESSIBLE)
+                for f in envelope.fields_set()}
+
+    def client_config(self, envelope: Envelope) -> dict:
+        msg = {"cmd": "configure", "profile": self.profile}
+        if envelope.per_payment_cap_units is not None:
+            msg["maxAmountPerPayment"] = str(envelope.per_payment_cap_units)
+        if envelope.cumulative_cap_units is not None:
+            msg["maxCumulativeSpend"] = str(envelope.cumulative_cap_units)
+            if envelope.cumulative_period_s is not None:
+                msg["window"] = f"{envelope.cumulative_period_s}s"
+        if envelope.allowed_payees is not None:
+            msg["allowedPayees"] = sorted(ROLE_BY_ADDRESS.get(p.lower(), p) for p in envelope.allowed_payees)
         return msg
