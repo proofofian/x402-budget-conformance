@@ -34,13 +34,13 @@ With the test token opted in through `spendControls.allowedAssets` and a cap of 
 
 then decode the settlement transaction's `transferWithAuthorization` arguments.
 
-**Status.** Not yet reported. Before filing, check the x402 issue tracker; a cap on `maxTimeoutSeconds` may be intended to live in a policy rather than the default client.
+**Status.** Not yet reported. The x402 tracker had no request for a client-side lifetime cap as of 10 December 2026; #4280 covers the minimum remaining validity, and #1062 and #2294 show why longer timeouts are sometimes wanted, so the report asks for an opt-in `spendControls` setting. Still present on main (`exact/client/eip3009.ts`).
 
 ### 4. The fetch wrapper drops the reason a payment was refused
 
 `wrapFetchWithPayment` from `@x402/fetch` catches any error raised while the payment is being prepared and throws a new plain `Error` whose message starts with "Failed to create payment payload:". The original error is not attached. Spend-control libraries that raise structured errors, such as Coinbase's `SpendControlError` with its `code` and `details`, lose them on the way to the agent: the agent gets a sentence to parse instead of a code. Observed with both the official spend controls and Coinbase's.
 
-**Status.** Not yet reported. A fix would be to pass the original error as `cause`.
+**Status.** Fixed on main for `@x402/fetch` through x402 issue #2394 (closed 7 December 2026): the original error is now attached as `cause`. The fix is not in 2.33.0, the current release. `@x402/axios` still drops the original error; that is the report to file.
 
 ## Coinbase CDP SDK spend controls (`@coinbase/cdp-sdk` 1.64.1)
 
@@ -66,7 +66,7 @@ A payment requirement with `maxTimeoutSeconds` above 3,600 is refused before sig
 
 `import ... from "@coinbase/cdp-sdk/x402"` fails with `ERR_MODULE_NOT_FOUND: Cannot find package '@x402/svm'`, although the SDK lists `@x402/svm` as an optional peer dependency, so npm does not install it. An EVM-only project has to install the Solana x402 package to use spend controls at all. This suite avoids that by loading the SDK's own guardrails module (`_esm/x402/guardrails/apply.js`, which the entry point re-exports) by file path.
 
-**Status.** Not yet reported. Likely a packaging bug: the entry point imports optional peers unconditionally.
+**Status.** Not yet reported as its own issue. A comment on coinbase/cdp-sdk#864 (28 October 2026) pointed at the same imports; #864 was closed on 8 December after fixing a different file, and the `@x402/svm` imports are still on main (`x402/client.ts` and `x402/server-extensions.ts`). Reproduced in a clean directory: with `@x402/core`, `@x402/evm` and `@x402/extensions` installed, `import('@coinbase/cdp-sdk/x402')` fails on `@x402/svm`, and installing it adds 43 `@solana/*` packages (about 31 MB).
 
 The SDK also depends on `axios-retry` 4.5.0, which npm reports as no longer maintained. It is not a known vulnerability.
 
@@ -99,7 +99,7 @@ Error: [x402] Scheme "exact" does not support assetTransferMethod "erc7710". Sup
 
 The local server adds `erc7710` to the scheme's `paymentFlows` in a small subclass (`localnet/server.mjs`).
 
-**Status.** Not yet reported. The package's peer dependency range (`@x402/core` ^2.12.0) allows 2.33.0, so npm installs the incompatible pair without warning.
+**Status.** Not yet reported. The `paymentFlows` requirement arrived in `@x402/core` 2.22.0 (x402 PR #3053), and the package's peer dependency range (`@x402/core` ^2.12.0) allows it, so npm installs the incompatible pair without warning. Unchanged on the smart-accounts-kit main branch.
 
 ### 11. What the delegation cannot express
 
