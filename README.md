@@ -83,6 +83,22 @@ The three client-side tools all let a kept payment settle after the authority en
 
 Observed behavior is in [docs/FINDINGS.md](docs/FINDINGS.md). The tools still to be tested, and what their documentation says they can limit, are in [docs/LANDSCAPE.md](docs/LANDSCAPE.md).
 
+## What a hosted scorecard could look like
+
+These are concept mockups of a product built on this suite. The results in them are the real ones from the live run above (`results-live.json`, 9 December 2026); the hosted site itself does not exist yet. The suite runs from the command line, as described below.
+
+The scorecard: every tool against every scenario, with the one limit that was let through called out.
+
+<img src="docs/img/ui-scorecard.png" alt="Concept mockup: scorecard of four agent payment tools against 14 scenarios" width="820">
+
+A tool report: what held, what leaked and what the tool has no setting for, with the transactions behind the leak.
+
+<img src="docs/img/ui-report.png" alt="Concept mockup: report for Coinbase CDP spend controls" width="820">
+
+Running a check: set the limits, pick a tool, and see each of the 14 attempts.
+
+<img src="docs/img/ui-run.png" alt="Concept mockup: page for running the 14 scenarios against one tool" width="820">
+
 ## Running it
 
 The unit tests and the mock scorecard need Python 3.10 or later and nothing else:
